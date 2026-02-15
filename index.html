@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Airplane FPS — MVP</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #0b0f1a; color: #e6e6e6; font-family: system-ui, sans-serif; overflow: hidden; touch-action: none; -webkit-user-select: none; user-select: none; }
+    #hud { position: fixed; top: 8px; left: 8px; z-index: 10; display: flex; gap: 8px; }
+    .pill { padding: 6px 10px; background: rgba(20,30,60,0.8); border-radius: 999px; font-size: 12px; }
+    #controls { position: fixed; bottom: 12px; left: 12px; right: 12px; display: flex; justify-content: space-between; z-index: 10; pointer-events: none; }
+    .pad { display: flex; gap: 8px; pointer-events: auto; }
+    .btn { width: 64px; height: 64px; border-radius: 14px; border: none; background: rgba(50,90,255,0.8); color: white; font-size: 18px; }
+    #shoot { width: 96px; }
+    #crosshair { position: fixed; left: 50%; top: 50%; width: 12px; height: 12px; margin-left: -6px; margin-top: -6px; border: 2px solid #fff; border-radius: 50%; z-index: 10; }
+    #hint { position: fixed; top: 42px; left: 8px; font-size: 12px; opacity: .8; }
+    canvas { display: block; touch-action: none; }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div class="pill">HP: <span id="hp">100</span></div>
+    <div class="pill">Enemies: <span id="enemies">0</span></div>
+    <div class="pill">Objective: <span id="objective">Clear enemies, reach exit</span></div>
+  </div>
+  <button class="btn" id="restart" style="position:fixed;top:8px;right:8px;z-index:30;width:auto;height:auto;padding:6px 10px;">Restart</button>
+  <div id="hint">Drag to look • WASD/Arrows to move • Space to shoot</div>
+  <div id="legend" style="position:fixed;top:64px;left:8px;font-size:12px;opacity:.85;z-index:10;">
+    <span style="color:#ff6b6b;">■ Enemy</span> &nbsp; 
+    <span style="color:#4ecdc4;">■ Friendly</span> &nbsp; 
+    <span style="color:#3ddc84;">■ Health</span> &nbsp;
+    <span style="color:#2ecc71;">■ Exit</span>
+  </div>
+  <div id="crosshair"></div>
+  <div id="damageFlash" style="position:fixed;inset:0;background:rgba(255,0,0,0.2);opacity:0;pointer-events:none;transition:opacity 0.2s;z-index:9"></div>
+  <div id="banner" style="position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,0.6);color:white;font-size:28px;z-index:20;text-align:center;pointer-events:none;"></div>
+  <div id="controls">
+    <div class="pad">
+      <button class="btn" id="left">◀</button>
+      <button class="btn" id="right">▶</button>
+      <button class="btn" id="forward">▲</button>
+      <button class="btn" id="back">▼</button>
+    </div>
+    <div class="pad">
+      <button class="btn" id="shoot">● Shoot</button>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+  <script>
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog(0x0b0f1a, 2, 30);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 1.6, 5);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    // prevent context menu / selection
+    window.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('selectstart', (e) => e.preventDefault());
+
+    const light = new THREE.HemisphereLight(0x9bbcff, 0x223355, 1.1);
+    scene.add(light);
+
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(20, 60),
+      new THREE.MeshStandardMaterial({ color: 0x1a2236 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    scene.add(floor);
+
+    // floor grid for clarity
+    const grid = new THREE.GridHelper(20, 20, 0x394060, 0x20263a);
+    grid.position.y = 0.01;
+    grid.position.z = -20;
+    scene.add(grid);
+
+    // exit marker
+    const exit = new THREE.Mesh(
+      new THREE.BoxGeometry(2, 2, 0.2),
+      new THREE.MeshStandardMaterial({ color: 0x2ecc71 })
+    );
+    exit.position.set(0, 1, -52);
+    scene.add(exit);
+
+    // airplane cabin walls
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x2a3555, roughness: 0.8 });
+    const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.2, 4, 60), wallMat);
+    leftWall.position.set(-5, 2, -20);
+    scene.add(leftWall);
+
+    const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.2, 4, 60), wallMat);
+    rightWall.position.set(5, 2, -20);
+    scene.add(rightWall);
+
+    const ceiling = new THREE.Mesh(new THREE.BoxGeometry(10, 0.2, 60), new THREE.MeshStandardMaterial({ color: 0x1f2a44 }));
+    ceiling.position.set(0, 4, -20);
+    scene.add(ceiling);
+
+    // enemies
+    const enemies = [];
+    const enemyMat = new THREE.MeshStandardMaterial({ color: 0xe74c3c });
+    const friendlies = [];
+    const friendlyMat = new THREE.MeshStandardMaterial({ color: 0x2ecc71 });
+    const healthPacks = [];
+    const healthMat = new THREE.MeshStandardMaterial({ color: 0x27ae60 });
+
+    function clearGroup(arr) {
+      arr.forEach(obj => scene.remove(obj));
+      arr.length = 0;
+    }
+
+    function spawnEnemies() {
+      clearGroup(enemies);
+      clearGroup(friendlies);
+      clearGroup(healthPacks);
+
+      const enemyCount = 4 + level;
+      for (let i = 0; i < enemyCount; i++) {
+        const e = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.35, 1.0, 4, 8), enemyMat);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 10), enemyMat);
+        head.position.y = 1.0;
+        e.add(body); e.add(head);
+        e.position.set((i % 2 ? 2 : -2), 0.8, -8 - i * 5);
+        e.userData = { hp: 2 + Math.floor(level / 2) };
+        scene.add(e);
+        enemies.push(e);
+      }
+
+      // friendlies/hostages (don’t shoot)
+      const friendlyCount = Math.max(2, 4 - Math.floor(level / 2));
+      for (let i = 0; i < friendlyCount; i++) {
+        const f = new THREE.Group();
+        const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.35, 1.0, 4, 8), friendlyMat);
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.25, 10, 10), friendlyMat);
+        head.position.y = 1.0;
+        f.add(body); f.add(head);
+        f.position.set((i % 2 ? 1.5 : -1.5), 0.8, -14 - i * 8);
+        f.userData = { hp: 1 };
+        scene.add(f);
+        friendlies.push(f);
+      }
+
+      // health packs
+      const packCount = 2 + Math.floor(level / 2);
+      for (let i = 0; i < packCount; i++) {
+        const h = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.5), healthMat);
+        h.position.set((i % 2 ? 2.5 : -2.5), 0.8, -12 - i * 10);
+        scene.add(h);
+        healthPacks.push(h);
+      }
+
+      updateHud();
+    }
+
+    function resetGame() {
+      hp = 100;
+      gameOver = false;
+      win = false;
+      invuln = 0;
+      hintEl.textContent = "Drag to look • WASD/Arrows to move • Space to shoot";
+      bannerEl.style.display = "none";
+      camera.position.set(0, 1.6, 5);
+      camera.rotation.set(0, 0, 0);
+      bullets.forEach(b => scene.remove(b));
+      enemyBullets.forEach(b => scene.remove(b));
+      bullets.length = 0;
+      enemyBullets.length = 0;
+      spawnEnemies();
+      updateHud();
+    }
+
+    const bullets = [];
+    function shoot() {
+      const b = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), new THREE.MeshStandardMaterial({ color: 0xffffff }));
+      b.position.copy(camera.position);
+      const dir = new THREE.Vector3();
+      camera.getWorldDirection(dir);
+      b.userData = { vel: dir.multiplyScalar(0.5), life: 80 };
+      scene.add(b);
+      bullets.push(b);
+    }
+
+    // enemy bullets
+    const enemyBullets = [];
+    function enemyShoot(enemy) {
+      const b = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), new THREE.MeshStandardMaterial({ color: 0xffd166 }));
+      b.position.copy(enemy.position);
+      const dir = new THREE.Vector3().subVectors(camera.position, enemy.position).normalize();
+      // medium accuracy
+      dir.x += (Math.random() - 0.5) * 0.12;
+      dir.y += (Math.random() - 0.5) * 0.12;
+      dir.normalize();
+      b.userData = { vel: dir.multiplyScalar(0.22), life: 70 };
+      scene.add(b);
+      enemyBullets.push(b);
+    }
+
+    // controls
+    const keys = {};
+    window.addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+    window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+    const bindHold = (id, key) => {
+      const el = document.getElementById(id);
+      const setKey = (v) => keys[key] = v;
+      el.addEventListener('touchstart', (e) => { e.preventDefault(); setKey(true); });
+      el.addEventListener('touchend', (e) => { e.preventDefault(); setKey(false); });
+      el.addEventListener('mousedown', () => setKey(true));
+      el.addEventListener('mouseup', () => setKey(false));
+      el.addEventListener('mouseleave', () => setKey(false));
+    };
+
+    bindHold('forward', 'w');
+    bindHold('back', 's');
+    bindHold('left', 'a');
+    bindHold('right', 'd');
+    bindHold('shoot', ' ');
+
+    document.getElementById('restart').onclick = () => resetGame();
+
+    // look by dragging (drag anywhere on canvas)
+    let isDragging = false;
+    let lastX = 0, lastY = 0;
+    const lookSurface = renderer.domElement;
+    lookSurface.style.touchAction = 'none';
+
+    const startDrag = (e) => {
+      if (e.target && e.target.tagName === 'BUTTON') return;
+      isDragging = true;
+      lastX = e.clientX; lastY = e.clientY;
+    };
+    const endDrag = () => { isDragging = false; };
+    const moveDrag = (e) => {
+      if (!isDragging) return;
+      const dx = (e.clientX - lastX) * 0.002;
+      const dy = (e.clientY - lastY) * 0.002;
+      camera.rotation.y -= dx;
+      camera.rotation.x -= dy;
+      camera.rotation.x = Math.max(-1.2, Math.min(1.2, camera.rotation.x));
+      lastX = e.clientX; lastY = e.clientY;
+    };
+
+    lookSurface.addEventListener('pointerdown', startDrag, { passive: false });
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    window.addEventListener('pointermove', moveDrag, { passive: false });
+
+    let hp = 100;
+    let gameOver = false;
+    let win = false;
+    let level = 1;
+    const hpEl = document.getElementById('hp');
+    const enemiesEl = document.getElementById('enemies');
+    const damageFlash = document.getElementById('damageFlash');
+    const hintEl = document.getElementById('hint');
+    const objectiveEl = document.getElementById('objective');
+    const bannerEl = document.getElementById('banner');
+    let invuln = 0;
+
+    function updateHud() {
+      enemiesEl.textContent = enemies.length;
+      hpEl.textContent = hp;
+      objectiveEl.textContent = gameOver ? `Failed (Level ${level})` : (win ? `Complete (Level ${level})` : `Clear enemies, reach exit (L${level})`);
+    }
+
+    let shootCooldown = 0;
+    let enemyShootCooldown = 0;
+
+    function animate() {
+      requestAnimationFrame(animate);
+      if (gameOver || win) {
+        renderer.render(scene, camera);
+        return;
+      }
+
+      // movement
+      const speed = 0.08;
+      const dir = new THREE.Vector3();
+      camera.getWorldDirection(dir);
+      dir.y = 0; dir.normalize();
+      const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0,1,0));
+
+      if (keys['w'] || keys['arrowup']) camera.position.add(dir.clone().multiplyScalar(speed));
+      if (keys['s'] || keys['arrowdown']) camera.position.add(dir.clone().multiplyScalar(-speed));
+      if (keys['a'] || keys['arrowleft']) camera.position.add(right.clone().multiplyScalar(-speed));
+      if (keys['d'] || keys['arrowright']) camera.position.add(right.clone().multiplyScalar(speed));
+
+      // clamp inside cabin
+      camera.position.x = Math.max(-4, Math.min(4, camera.position.x));
+      camera.position.z = Math.max(-55, Math.min(10, camera.position.z));
+
+      // shooting
+      if ((keys[' '] || keys['space']) && shootCooldown <= 0) {
+        shoot();
+        shootCooldown = 8;
+      }
+      if (shootCooldown > 0) shootCooldown--;
+
+      // enemy movement + shooting
+      enemies.forEach(e => {
+        e.position.x += Math.sin(Date.now() * 0.001 + e.position.z) * 0.001; // slight sway
+      });
+
+      if (enemyShootCooldown <= 0) {
+        enemies.forEach(e => enemyShoot(e));
+        enemyShootCooldown = 55; // medium
+      }
+      if (enemyShootCooldown > 0) enemyShootCooldown--;
+
+      // update bullets
+      bullets.forEach(b => { b.position.add(b.userData.vel); b.userData.life -= 1; });
+      enemyBullets.forEach(b => { b.position.add(b.userData.vel); b.userData.life -= 1; });
+
+      // bullet collisions
+      for (const b of bullets) {
+        for (const e of enemies) {
+          if (b.position.distanceTo(e.position) < 0.8) {
+            e.userData.hp -= 1;
+            b.position.z = 999;
+          }
+        }
+        for (const f of friendlies) {
+          if (b.position.distanceTo(f.position) < 0.8) {
+            gameOver = true;
+            hintEl.textContent = "You hit a friendly — mission failed.";
+            bannerEl.style.display = "flex";
+            bannerEl.textContent = "MISSION FAILED — Friendly Hit";
+            damageFlash.style.opacity = 1;
+            updateHud();
+            return;
+          }
+        }
+      }
+
+      // enemy bullet hits
+      if (invuln > 0) invuln--;
+      for (const b of enemyBullets) {
+        if (b.position.distanceTo(camera.position) < 0.6) {
+          if (invuln <= 0) {
+            hp -= 8; // medium damage
+            invuln = 22; // i-frames
+            damageFlash.style.opacity = 1;
+            setTimeout(() => (damageFlash.style.opacity = 0), 120);
+            updateHud();
+          }
+          b.position.z = 999;
+        }
+      }
+
+      // health pack pickup
+      for (let i = healthPacks.length - 1; i >= 0; i--) {
+        if (healthPacks[i].position.distanceTo(camera.position) < 1.0) {
+          scene.remove(healthPacks[i]);
+          healthPacks.splice(i, 1);
+          hp = Math.min(100, hp + 20);
+          updateHud();
+        }
+      }
+
+      // clean up
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        if (bullets[i].position.z < -80 || bullets[i].position.z > 20 || bullets[i].userData.life <= 0) {
+          scene.remove(bullets[i]);
+          bullets.splice(i,1);
+        }
+      }
+      for (let i = enemyBullets.length - 1; i >= 0; i--) {
+        if (enemyBullets[i].position.z < -80 || enemyBullets[i].position.z > 20 || enemyBullets[i].userData.life <= 0) {
+          scene.remove(enemyBullets[i]);
+          enemyBullets.splice(i,1);
+        }
+      }
+
+      for (let i = enemies.length - 1; i >= 0; i--) {
+        if (enemies[i].userData.hp <= 0) {
+          scene.remove(enemies[i]);
+          enemies.splice(i,1);
+          updateHud();
+        }
+      }
+
+      if (hp <= 0) {
+        hp = 0;
+        updateHud();
+        gameOver = true;
+        hintEl.textContent = "You were downed — try again.";
+        bannerEl.style.display = "flex";
+        bannerEl.textContent = "MISSION FAILED";
+      }
+
+      if (enemies.length === 0 && camera.position.z < -45) {
+        win = true;
+        updateHud();
+        hintEl.textContent = "Level complete! Loading next level…";
+        bannerEl.style.display = "flex";
+        bannerEl.textContent = `LEVEL ${level} COMPLETE`;
+        setTimeout(() => {
+          if (win) {
+            level += 1;
+            resetGame();
+          }
+        }, 1800);
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    spawnEnemies();
+    updateHud();
+    animate();
+  </script>
+</body>
+</html>
